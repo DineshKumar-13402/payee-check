@@ -1,7 +1,8 @@
 -- Build the clean layer from the raw layer. Safe to run again.
 -- Raw data is never changed. Every rule below comes from profiling the data.
 
-DROP TABLE IF EXISTS clean.company_names, clean.companies, clean.status_map,
+DROP SCHEMA IF EXISTS report CASCADE;      -- views on these tables; 07_report_views.sql builds them again
+DROP TABLE IF EXISTS clean.word_counts, clean.company_names, clean.companies, clean.status_map,
                      clean.warning_names, clean.warnings,
                      clean.sanction_names, clean.sanctions;
 

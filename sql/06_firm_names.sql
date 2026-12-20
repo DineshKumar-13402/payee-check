@@ -1,6 +1,5 @@
 -- Step 4: one searchable table of names from all three sources.
--- Run after 04_clean.sql and 05_checks.sql. Running it again empties match_pairs;
--- your labels are safe in data/label_pairs.csv and can be imported again.
+-- Run after 04_clean.sql and 05_checks.sql. Safe to run again: labelled pairs are kept.
 
 -- 1. Remove legal endings, so 'ROSE AND CRANFIELD' can match 'ROSE AND CRANFIELD LTD'
 CREATE OR REPLACE FUNCTION clean.core_key(name_key text) RETURNS text
@@ -11,7 +10,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 -- 2. firm_names: one row is one name from one source
-DROP TABLE IF EXISTS trusted.match_pairs, trusted.firm_names;
+DROP TABLE IF EXISTS trusted.firm_names;
 CREATE TABLE trusted.firm_names AS
 SELECT 'company' AS source, company_number AS source_id, name, name_type,
        name_key, clean.core_key(name_key) AS core_key
@@ -34,7 +33,7 @@ CREATE INDEX firm_names_risk_trgm ON trusted.firm_names
 ANALYZE trusted.firm_names;
 
 -- 4. Pairs of similar names, filled by python/label_pairs.py and labelled by hand
-CREATE TABLE trusted.match_pairs (
+CREATE TABLE IF NOT EXISTS trusted.match_pairs (
     pair_id        int PRIMARY KEY,
     warning_id     text NOT NULL,
     warning_name   text NOT NULL,

@@ -18,6 +18,7 @@ from sklearn.preprocessing import StandardScaler
 
 ROOT = Path(__file__).resolve().parent.parent
 FEATURES = ["letters_alike", "special_word_alike", "words_unmatched"]
+ALERT_FROM = 0.70      # the payee check warns at this score or above; see check_payee.py test
 MIN_RECALL = 0.90      # we accept extra alerts to catch at least 90% of true matches
 REPEATS = 20           # repeat the test with different splits, so luck evens out
 
@@ -32,7 +33,7 @@ def build_word_counts(conn):
     """Count how many companies use each word. Rare words identify a firm."""
     if conn.execute("SELECT to_regclass('clean.word_counts')").fetchone()[0]:
         return
-    print("Counting words in all company names (first run only)...")
+    print("Counting words in all company names...")
     conn.execute("""CREATE TABLE clean.word_counts AS
                     SELECT word, count(*) AS companies
                     FROM clean.companies, string_to_table(name_key, ' ') AS word
@@ -119,6 +120,7 @@ def main():
     report("Simple rule (letters only)", trigram, best_cutoff(trigram, y), y)
     cut = best_cutoff(tested, y)
     report("Model (3 features)", tested, cut, y)
+    report("Model at payee cut-off", tested, ALERT_FROM, y)
 
     print("\nTrue matches the model missed:")
     for p, s, label in zip(pairs, tested, y):

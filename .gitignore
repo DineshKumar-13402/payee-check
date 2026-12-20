@@ -2,3 +2,8 @@ data/
 .env
 .venv/
 __pycache__/
+_to_delete/
+powerbi/
+docs/summary_slides.pptx
+docs/dashboard_risk.png
+~$*

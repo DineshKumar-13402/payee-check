@@ -13,10 +13,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from label_pairs import WORKERS
-from train_match_model import ROOT, connect, make_features
+from train_match_model import ALERT_FROM, ROOT, connect, make_features
 
 SEARCH_FROM = 0.25           # the two risk lists are small, so we can search widely
-ALERT_FROM = 0.70            # warn only at this score or above; see the table that 'test' prints
 NEW_COMPANY_DAYS = 180       # our assumption: very new companies need care
 TEST_SIZE = 200              # names in each scam test group; genuine group is double
 local = threading.local()
