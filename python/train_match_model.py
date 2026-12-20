@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import psycopg
 from dotenv import load_dotenv
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import OSA   # counts two swapped letters as one mistake
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import make_pipeline
@@ -46,7 +46,7 @@ def alike(a, b):
     short, long = sorted((a, b), key=len)
     if len(short) >= 5 and long.startswith(short):
         return 1.0
-    return Levenshtein.normalized_similarity(a, b)
+    return OSA.normalized_similarity(a, b)
 
 
 def make_features(key_a, key_b, score, weight):
@@ -59,7 +59,9 @@ def make_features(key_a, key_b, score, weight):
     total = sum(map(weight, a)) + sum(map(weight, b))
     missing = (sum(weight(w) for w in a if best_a[w] < 0.75)
                + sum(weight(w) for w in b if best_b[w] < 0.75))
-    return [score, special, missing / total]
+    # Trigrams handle changed word order; OSA handles typing mistakes in short names.
+    letters = max(score, OSA.normalized_similarity(key_a, key_b))
+    return [letters, special, missing / total]
 
 
 def new_model():
@@ -113,7 +115,8 @@ def main():
 
     print(f"{len(y)} pairs: {y.sum()} same, {(y == 0).sum()} different\n")
     tested = test_scores(X, y, groups)
-    report("Simple rule (letters only)", X[:, 0], best_cutoff(X[:, 0], y), y)
+    trigram = np.array([p[5] for p in pairs])
+    report("Simple rule (letters only)", trigram, best_cutoff(trigram, y), y)
     cut = best_cutoff(tested, y)
     report("Model (3 features)", tested, cut, y)
 

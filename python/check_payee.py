@@ -2,6 +2,7 @@
 
 python python/check_payee.py "Propell Trading"    checks one name
 python python/check_payee.py test                 measures how well the checks work
+python python/check_payee.py test final           same test, on a different set of names
 """
 import json
 import math
@@ -11,9 +12,11 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from label_pairs import MIN_SCORE, WORKERS
+from label_pairs import WORKERS
 from train_match_model import ROOT, connect, make_features
 
+SEARCH_FROM = 0.25           # the two risk lists are small, so we can search widely
+ALERT_FROM = 0.70            # warn only at this score or above; see the table that 'test' prints
 NEW_COMPANY_DAYS = 180       # our assumption: very new companies need care
 TEST_SIZE = 200              # names in each scam test group; genuine group is double
 local = threading.local()
@@ -54,7 +57,7 @@ def connection():
     if not hasattr(local, "conn"):
         local.conn = connect()
         local.conn.autocommit = True
-        local.conn.execute(f"SET pg_trgm.similarity_threshold = {MIN_SCORE}")
+        local.conn.execute(f"SET pg_trgm.similarity_threshold = {SEARCH_FROM}")
         local.companies = local.conn.execute("SELECT count(*) FROM clean.companies").fetchone()[0]
     return local.conn
 
@@ -79,8 +82,8 @@ def gather(payee):
     best = None                                   # strongest warning or sanction match
     for source, source_id, name, key, score in risks:
         p = 1.0 if key == core_key else MODEL.probability(make_features(core_key, key, score, weight))
-        if p >= MODEL.cutoff:
-            rank = (key == core_key, source == "sanction", p)
+        if p >= 0.2:                              # keep weak ones too, so 'test' can compare cut-offs
+            rank = (key == core_key, p >= ALERT_FROM, source == "sanction", p)
             if best is None or rank > best["rank"]:
                 best = {"rank": rank, "source": source, "name": name, "score": p,
                         "exact": key == core_key}
@@ -100,6 +103,8 @@ def decide(facts):
     if facts is None:
         return "WARN", ["The name cannot be read, so nothing could be checked"]
     risk, company = facts["risk"], facts["company"]
+    if risk and risk["score"] < ALERT_FROM:
+        risk = None                               # too weak to disturb a customer
     level, reasons = "PASS", []
 
     if risk and risk["source"] == "sanction":
@@ -151,7 +156,8 @@ def data_caution(conn):
 def check(payee, run_type, caution):
     facts = gather(payee)
     level, reasons = decide(facts)
-    risk = facts and facts["risk"]
+    score = facts["risk"]["score"] if facts and facts["risk"] else 0.0
+    risk = facts["risk"] if score >= ALERT_FROM else None
     company = facts and facts["company"]
     connection().execute(
         """INSERT INTO trusted.payee_decision
@@ -160,7 +166,7 @@ def check(payee, run_type, caution):
            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
         (run_type, payee, level, "; ".join(reasons), risk and risk["name"], risk and risk["source"],
          risk and risk["score"], company and company[0], caution))
-    return level, reasons, risk
+    return level, reasons, risk, score
 
 
 def add_typo(name, rng):
@@ -183,51 +189,59 @@ def word_starts(name):
         start += len(word) + 1
 
 
-def test():
+def test(sample):
     """Scam names should not pass. Genuine companies should."""
     conn = connection()
-    rng = random.Random(7)
+    rng = random.Random(sample)
     scams = [r[0] for r in conn.execute(          # names the model never saw in training
-        r"""SELECT name FROM (
-                SELECT DISTINCT ON (md5(core_key || 'test')) core_key, name
-                FROM trusted.firm_names
-                WHERE source = 'warning' AND name ~ '\s' AND name !~* 'https?:|www\.'
-                  AND length(core_key) BETWEEN 5 AND 60
-                  AND core_key NOT IN (SELECT warning_key FROM trusted.match_pairs)
-                ORDER BY md5(core_key || 'test'), name) x
-            LIMIT %s""", (TEST_SIZE * 2,)).fetchall()]
+        r"""SELECT min(name) FROM trusted.firm_names
+            WHERE source = 'warning' AND name ~ '\s' AND name !~* 'https?:|www\.'
+              AND length(core_key) BETWEEN 5 AND 60
+              AND core_key NOT IN (SELECT warning_key FROM trusted.match_pairs)
+            GROUP BY core_key
+            ORDER BY md5(core_key || %s::text)
+            LIMIT %s""", (sample, TEST_SIZE * 2)).fetchall()]
     typed = [add_typo(n, rng) for n in scams[TEST_SIZE:]]
     genuine = [r[0] for r in conn.execute(        # ordinary active companies
-        """SELECT company_name FROM clean.companies TABLESAMPLE SYSTEM (1) REPEATABLE (7)
+        """SELECT company_name FROM clean.companies TABLESAMPLE SYSTEM (1) REPEATABLE (%s)
            WHERE status_group = 'Active' AND incorporation_date < current_date - %s
              AND clean.core_key(name_key) NOT IN (
                  SELECT core_key FROM trusted.firm_names WHERE source <> 'company')
            ORDER BY md5(company_number) LIMIT %s""",
-        (NEW_COMPANY_DAYS, TEST_SIZE * 2)).fetchall()]
+        (7 if sample == "test" else 11, NEW_COMPANY_DAYS, TEST_SIZE * 2)).fetchall()]
     groups = {"test: scam name": scams[:TEST_SIZE],
               "test: scam name with typo": [n for n in typed if n],
               "test: genuine company": genuine}
 
     conn.execute("DELETE FROM trusted.payee_decision WHERE run_type LIKE 'test:%'")
     caution = data_caution(conn)
+    scores = {}
     for run_type, names in groups.items():
         with ThreadPoolExecutor(WORKERS) as pool:
             results = list(pool.map(lambda n: check(n, run_type, caution), names))
+        scores[run_type] = [r[3] for r in results]
         levels = Counter(r[0] for r in results)
         linked = sum(r[2] is not None for r in results)
         print(f"{run_type:27} {len(names)} names | PASS {levels['PASS']} | WARN {levels['WARN']} "
               f"| BLOCK {levels['BLOCK']} | matched to a list {linked}")
+
+    print("\nWhat each cut-off would do:")
+    print("  cut-off | misspelled scam names caught | genuine companies disturbed")
+    for cut in (0.3, 0.4, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9):
+        caught, disturbed = (sum(x >= cut for x in scores[g]) / len(scores[g])
+                             for g in ("test: scam name with typo", "test: genuine company"))
+        print(f"  {cut:7.2f} | {caught:28.1%} | {disturbed:27.1%}{'   <- in use' if cut == ALERT_FROM else ''}")
     print(f"\nData caution: {caution or 'none'}")
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 2 and sys.argv[1:] != ["test", "final"]:
         sys.exit(__doc__)
     conn = connection()
     conn.execute(CREATE_TABLE)
     if sys.argv[1] == "test":
-        return test()
-    level, reasons, risk = check(sys.argv[1], "single", data_caution(conn))
+        return test(sys.argv[-1])              # 'test' or 'final'
+    level, reasons, risk, _ = check(sys.argv[1], "single", data_caution(conn))
     print(f"\n{level}: {sys.argv[1]}")
     for reason in reasons:
         print(f"  - {reason}")
