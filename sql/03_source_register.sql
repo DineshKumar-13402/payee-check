@@ -10,6 +10,6 @@ INSERT INTO control.source_register VALUES
  'Company name, number, status, address, incorporation date', 35),
 ('fca_warnings', 'OpenSanctions (copy of the FCA Warning List)',
  'https://www.opensanctions.org/datasets/gb_fca_notices/',
- 'Daily file update',
+ 'Monthly. Last refreshed 24 Nov 2026. Newer warnings must be checked on the FCA website',
  'CC BY-NC 4.0, non-commercial use only',
  'None. The FCA website is the authority', 7);
